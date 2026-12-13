@@ -1,0 +1,784 @@
+#!/usr/bin/env python3
+"""cses — suite para practicar problemas de CSES (compilar, correr, testear, stress).
+
+Uso rápido:  ./cses help
+"""
+import argparse
+import getpass
+import hashlib
+import html
+import http.cookiejar
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / ".build"
+LIB = ROOT / "lib"
+TEMPLATE = ROOT / "templates" / "template.cpp"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "cses-suite"
+COOKIE_FILE = CONFIG_DIR / "cookies.txt"
+
+CXX = os.environ.get("CSES_CXX", "g++")
+STD = os.environ.get("CSES_STD", "c++20")
+COMMON = [f"-std={STD}", "-pipe", "-Wall", "-Wextra", "-Wshadow", "-Wno-unused-result",
+          "-DLOCAL", f"-I{LIB}"]
+MODES = {
+    # rápido, igual que el juez (-O2)
+    "fast": ["-O2"],
+    # para cazar bugs: sanitizers + STL con chequeo de rangos
+    "debug": ["-O0", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+              "-D_GLIBCXX_DEBUG", "-D_GLIBCXX_DEBUG_PEDANTIC"],
+}
+DEFAULT_TL = 1.0
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+
+# ───────────────────────────── utilidades ─────────────────────────────
+
+def c(text, code):
+    return f"\033[{code}m{text}\033[0m" if COLOR else str(text)
+
+def red(t): return c(t, "1;31")
+def green(t): return c(t, "1;32")
+def yellow(t): return c(t, "1;33")
+def blue(t): return c(t, "1;34")
+def dim(t): return c(t, "2")
+def bold(t): return c(t, "1")
+
+def die(msg, code=1):
+    print(red("error: ") + msg, file=sys.stderr)
+    sys.exit(code)
+
+def rel(p):
+    try:
+        return str(Path(p).resolve().relative_to(Path.cwd()))
+    except ValueError:
+        return str(p)
+
+def resolve_src(name):
+    """Acepta 'introductory/weird', 'introductory/weird.cpp', etc."""
+    p = Path(name)
+    if p.suffix != ".cpp":
+        p = p.with_suffix(".cpp")
+    if not p.exists():
+        die(f"no existe {p}")
+    return p.resolve()
+
+def tests_dir(src):
+    return src.parent / "tests" / src.stem
+
+def meta_path(src):
+    return tests_dir(src) / "meta.json"
+
+def load_meta(src):
+    mp = meta_path(src)
+    if mp.exists():
+        return json.loads(mp.read_text())
+    return {}
+
+def save_meta(src, meta):
+    mp = meta_path(src)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    mp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
+
+def task_id_of(src):
+    m = load_meta(src).get("id")
+    if m:
+        return str(m)
+    match = re.search(r"cses\.fi/problemset/task/(\d+)", src.read_text(errors="ignore"))
+    return match.group(1) if match else None
+
+def natural_key(p):
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p.name)]
+
+def list_tests(src):
+    d = tests_dir(src)
+    if not d.is_dir():
+        return []
+    return sorted(d.glob("*.in"), key=natural_key)
+
+
+# ───────────────────────────── compilación ─────────────────────────────
+
+_stdcpp_cache = None
+
+def stdcpp_header():
+    global _stdcpp_cache
+    if _stdcpp_cache is None:
+        out = subprocess.run([CXX, f"-std={STD}", "-M", "-x", "c++", "-"],
+                             input="#include <bits/stdc++.h>\n", capture_output=True, text=True)
+        for tok in out.stdout.replace("\\", " ").split():
+            if tok.endswith("/bits/stdc++.h"):
+                _stdcpp_cache = tok
+                break
+        else:
+            die("no encontré bits/stdc++.h (¿estás usando g++?)")
+    return _stdcpp_cache
+
+def flags_for(mode):
+    return COMMON + MODES[mode]
+
+def flags_hash(flags):
+    return hashlib.sha1((CXX + "\0" + "\0".join(flags)).encode()).hexdigest()[:10]
+
+def ensure_pch(mode):
+    """Precompila <bits/stdc++.h> con los mismos flags (solo la primera vez)."""
+    flags = flags_for(mode)
+    pdir = BUILD / "pch" / f"{mode}-{flags_hash(flags)}"
+    gch = pdir / "bits" / "stdc++.h.gch"
+    hdr = gch.with_suffix("")  # bits/stdc++.h junto al .gch (GCC lo busca ahí al re-incluir)
+    if not hdr.exists():
+        gch.parent.mkdir(parents=True, exist_ok=True)
+        hdr.symlink_to(stdcpp_header())
+    if not gch.exists():
+        print(dim(f"[pch] precompilando bits/stdc++.h ({mode}), solo esta vez..."), file=sys.stderr)
+        t = time.time()
+        tmp = gch.with_suffix(".tmp")
+        r = subprocess.run([CXX, *flags, "-x", "c++-header", stdcpp_header(), "-o", str(tmp)])
+        if r.returncode != 0:
+            die("falló la precompilación del header")
+        tmp.rename(gch)
+        print(dim(f"[pch] listo en {time.time() - t:.1f}s"), file=sys.stderr)
+    return pdir
+
+def binary_path(src, mode):
+    try:
+        key = src.relative_to(ROOT).with_suffix("")
+    except ValueError:
+        key = Path(hashlib.sha1(str(src).encode()).hexdigest()[:8]) / src.stem
+    return BUILD / "bin" / mode / key
+
+def build(src, mode="fast", force=False, quiet=False):
+    """Compila si hace falta. Devuelve la ruta del binario."""
+    flags = flags_for(mode)
+    out = binary_path(src, mode)
+    stamp = out.with_name(out.name + ".flags")
+    deps = [src, *LIB.glob("*.h")]
+    fh = flags_hash(flags)
+    if (not force and out.exists() and stamp.exists() and stamp.read_text() == fh
+            and all(out.stat().st_mtime >= d.stat().st_mtime for d in deps)):
+        if not quiet:
+            print(dim(f"[build] {rel(src)} al día ({mode})"), file=sys.stderr)
+        return out
+    pdir = ensure_pch(mode)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    # -include fuerza bits/stdc++.h precompilado: incluso si tu archivo usa <iostream>
+    # etc. compila rápido (los demás includes quedan como no-op por los include guards).
+    cmd = [CXX, *flags, "-Winvalid-pch", f"-I{pdir}", "-include", "bits/stdc++.h",
+           "-fdiagnostics-color=" + ("always" if sys.stderr.isatty() else "never"),
+           str(src), "-o", str(out)]
+    t = time.time()
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        print(red(f"✗ error de compilación: {rel(src)}"), file=sys.stderr)
+        sys.exit(r.returncode)
+    stamp.write_text(fh)
+    if not quiet:
+        print(dim(f"[build] {rel(src)} ({mode}) en {time.time() - t:.2f}s"), file=sys.stderr)
+    return out
+
+
+# ───────────────────────────── ejecución ─────────────────────────────
+
+RUNNER_SRC = r"""
+// Lanzador mínimo: fork+exec y reporta maxrss real del hijo (Python inflaría la medición).
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <sys/resource.h>
+int main(int argc, char **argv) {
+    if (argc < 3) return 127;
+    pid_t pid = fork();
+    if (pid == 0) { execv(argv[2], argv + 2); perror("exec"); _exit(127); }
+    int st; struct rusage ru;
+    wait4(pid, &st, 0, &ru);
+    FILE *f = fopen(argv[1], "w");
+    if (f) { fprintf(f, "%ld %d\n", ru.ru_maxrss, st); fclose(f); }
+    return 0;
+}
+"""
+
+def runner():
+    exe = BUILD / "runner"
+    if not exe.exists():
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        csrc = BUILD / "runner.c"
+        csrc.write_text(RUNNER_SRC)
+        r = subprocess.run(["gcc", "-O2", str(csrc), "-o", str(exe)], capture_output=True, text=True)
+        if r.returncode != 0:
+            return None
+    return exe
+
+
+class Result:
+    def __init__(self, status, time, mem_kb, stdout, stderr, code):
+        self.status, self.time, self.mem_kb = status, time, mem_kb
+        self.stdout, self.stderr, self.code = stdout, stderr, code
+
+def execute(cmd, stdin_path=None, stdin_data=None, tl=None, hard_kill=None):
+    """Corre cmd midiendo tiempo y memoria (maxrss) del proceso hijo."""
+    import tempfile
+    fin = open(stdin_path, "rb") if stdin_path else tempfile.TemporaryFile()
+    if stdin_data is not None:
+        fin.write(stdin_data if isinstance(stdin_data, bytes) else stdin_data.encode())
+        fin.seek(0)
+    fout, ferr = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+    env = dict(os.environ)
+    env.setdefault("ASAN_OPTIONS", "detect_leaks=0")
+    env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+    stats = None
+    rn = runner()
+    if rn and os.path.isabs(cmd[0]):
+        fd, stats = tempfile.mkstemp(prefix="cses-stats-")
+        os.close(fd)
+        cmd = [str(rn), stats, *cmd]
+    t0 = time.perf_counter()
+    p = subprocess.Popen(cmd, stdin=fin, stdout=fout, stderr=ferr, env=env, start_new_session=True)
+    killed = threading.Event()
+
+    def kill():
+        killed.set()
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    timer = threading.Timer(hard_kill, kill) if hard_kill else None
+    if timer:
+        timer.start()
+    _, status, ru = os.wait4(p.pid, 0)
+    elapsed = time.perf_counter() - t0
+    if timer:
+        timer.cancel()
+    p.returncode = os.waitstatus_to_exitcode(status)
+    mem_kb = None if stats else ru.ru_maxrss
+    if stats:
+        try:
+            txt = Path(stats).read_text().split()
+            if len(txt) == 2:
+                mem_kb = int(txt[0])
+                p.returncode = os.waitstatus_to_exitcode(int(txt[1]))
+            os.unlink(stats)
+        except (OSError, ValueError):
+            pass
+    for f in (fout, ferr):
+        f.seek(0)
+    out, err = fout.read().decode(errors="replace"), ferr.read().decode(errors="replace")
+    for f in (fin, fout, ferr):
+        f.close()
+    if killed.is_set() or (tl and elapsed > tl):
+        st = "TLE"
+    elif p.returncode != 0:
+        st = "RE"
+    else:
+        st = "OK"
+    return Result(st, elapsed, mem_kb, out, err, p.returncode)
+
+def fmt_mem(kb):
+    return "     ? MB" if kb is None else f"{kb / 1024:6.1f} MB"
+
+def describe_code(code):
+    if code < 0:
+        try:
+            return f"señal {signal.Signals(-code).name}"
+        except ValueError:
+            return f"señal {-code}"
+    return f"exit {code}"
+
+
+# ───────────────────────────── comparación / diff ─────────────────────────────
+
+def same_tokens(a, b):
+    return a.split() == b.split()
+
+def truncate_block(text, max_lines=15, max_cols=120):
+    lines = text.splitlines()
+    shown = [ln if len(ln) <= max_cols else ln[:max_cols] + dim("…") for ln in lines[:max_lines]]
+    if len(lines) > max_lines:
+        shown.append(dim(f"… ({len(lines) - max_lines} líneas más)"))
+    if not lines:
+        shown = [dim("(vacío)")]
+    return "\n".join("    " + ln for ln in shown)
+
+def show_diff(expected, got, context=3, max_rows=25):
+    """Diff lado a lado alrededor de la primera diferencia, comparando por tokens de cada línea."""
+    el, gl = expected.splitlines(), got.splitlines()
+    # descartar líneas vacías finales para que no molesten
+    while el and not el[-1].strip(): el.pop()
+    while gl and not gl[-1].strip(): gl.pop()
+    n = max(len(el), len(gl))
+    first = next((i for i in range(n)
+                  if i >= len(el) or i >= len(gl) or el[i].split() != gl[i].split()), None)
+    if first is None:
+        first = 0
+    start, end = max(0, first - context), min(n, first + max_rows - context)
+    w = min(55, max([len(x) for x in el[start:end]] + [8]))
+    print(f"   {dim('línea')}  {bold('esperado'.ljust(w))}  │ {bold('tu salida')}")
+    for i in range(start, end):
+        e = el[i] if i < len(el) else None
+        g = gl[i] if i < len(gl) else None
+        es = (e if e is not None else "∅")
+        gs = (g if g is not None else "∅")
+        es_v = es if len(es) <= w else es[:w - 1] + "…"
+        gs_v = gs if len(gs) <= 70 else gs[:69] + "…"
+        ok = e is not None and g is not None and e.split() == g.split()
+        mark = " " if ok else red("≠")
+        line = f"{mark}  {dim(str(i + 1).rjust(5))}  {es_v.ljust(w)}  │ "
+        line = line.replace(es_v.ljust(w), es_v.ljust(w) if ok else green(es_v.ljust(w)), 1)
+        print(line + (gs_v if ok else red(gs_v)))
+    if end < n:
+        print(dim(f"    … ({n - end} líneas más)"))
+    if first < min(len(el), len(gl)):
+        et, gt = el[first].split(), gl[first].split()
+        j = next((k for k in range(max(len(et), len(gt)))
+                  if k >= len(et) or k >= len(gt) or et[k] != gt[k]), None)
+        if j is not None:
+            ev = et[j] if j < len(et) else "∅"
+            gv = gt[j] if j < len(gt) else "∅"
+            print(f"    primera diferencia: línea {first + 1}, token {j + 1}: "
+                  f"esperado {green(ev)}, obtuviste {red(gv)}")
+    elif len(el) != len(gl):
+        print(f"    cantidad de líneas: esperado {len(el)}, obtuviste {len(gl)}")
+
+
+# ───────────────────────────── comandos ─────────────────────────────
+
+def cmd_build(a):
+    src = resolve_src(a.file)
+    out = build(src, "debug" if a.debug else "fast", force=a.force)
+    print(rel(out))
+
+def cmd_run(a):
+    src = resolve_src(a.file)
+    mode = "debug" if a.debug else "fast"
+    exe = build(src, mode)
+    if a.input:
+        inp = Path(a.input)
+        if not inp.exists():
+            cand = tests_dir(src) / (a.input if a.input.endswith(".in") else a.input + ".in")
+            if not cand.exists():
+                die(f"no existe el input {a.input}")
+            inp = cand
+        res = execute([str(exe)], stdin_path=inp)
+        sys.stdout.write(res.stdout)
+        sys.stderr.write(res.stderr)
+        print(dim(f"[{res.time:.3f}s, {fmt_mem(res.mem_kb).strip()}, {describe_code(res.code)}]"),
+              file=sys.stderr)
+        sys.exit(0 if res.code == 0 else 1)
+    # interactivo: stdin/stdout directo a la terminal
+    if sys.stdin.isatty():
+        print(dim("[run] escribí el input y terminá con Ctrl-D"), file=sys.stderr)
+    t = time.perf_counter()
+    r = subprocess.run([str(exe)])
+    print(dim(f"[{time.perf_counter() - t:.3f}s, {describe_code(r.returncode)}]"), file=sys.stderr)
+    sys.exit(0 if r.returncode == 0 else 1)
+
+def run_checker(checker, inp, got, exp):
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".out", delete=False) as f:
+        f.write(got)
+        gotp = f.name
+    try:
+        if checker.suffix == ".py":
+            cmd = [sys.executable, str(checker)]
+        else:
+            cmd = [str(build(checker.resolve(), "fast", quiet=True))]
+        r = subprocess.run(cmd + [str(inp), gotp, str(exp)], capture_output=True, text=True)
+        return r.returncode == 0, (r.stdout + r.stderr).strip()
+    finally:
+        os.unlink(gotp)
+
+def cmd_test(a):
+    src = resolve_src(a.file)
+    mode = "debug" if a.debug else "fast"
+    tests = list_tests(src)
+    if not tests:
+        tid = task_id_of(src)
+        if tid:
+            print(dim(f"[test] no hay tests locales, bajando ejemplos de la tarea {tid}..."),
+                  file=sys.stderr)
+            fetch_examples(src, tid)
+            tests = list_tests(src)
+    if not tests:
+        die(f"no hay tests en {rel(tests_dir(src))}/ — usá `./cses fetch {rel(src)} <id>` "
+            "o creá archivos N.in / N.out a mano")
+    if a.only:
+        wanted = set(a.only)
+        tests = [t for t in tests if t.stem in wanted]
+        if not tests:
+            die("ninguno de esos tests existe")
+    exe = build(src, mode)
+    meta = load_meta(src)
+    tl = a.tl or meta.get("time_limit") or DEFAULT_TL
+    if mode == "debug" and not a.tl:
+        tl *= 10  # los sanitizers son lentos; en debug no nos importa el tiempo
+    checker = next((p for p in (tests_dir(src) / "checker.py", tests_dir(src) / "checker.cpp")
+                    if p.exists()), None)
+    outdir = BUILD / "out" / src.relative_to(ROOT).with_suffix("") if src.is_relative_to(ROOT) \
+        else BUILD / "out" / src.stem
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    print(bold(f"▶ {rel(src)}") + dim(f"  ({len(tests)} tests, TL {tl:g}s, {mode}"
+                                       + (", checker" if checker else "") + ")"))
+    counts = {}
+    worst = 0.0
+    failed = []
+    for t in tests:
+        exp_p = t.with_suffix(".out")
+        if not exp_p.exists():
+            exp_p = t.with_suffix(".ans")
+        res = execute([str(exe)], stdin_path=t, tl=tl, hard_kill=max(tl * 2.5, tl + 2))
+        (outdir / (t.stem + ".out")).write_text(res.stdout)
+        worst = max(worst, min(res.time, tl * 2.5))
+        verdict, note = res.status, ""
+        if verdict == "OK":
+            if not exp_p.exists():
+                verdict = "??"
+                note = "sin .out esperado"
+            elif checker:
+                ok, msg = run_checker(checker, t, res.stdout, exp_p)
+                verdict, note = ("AC" if ok else "WA"), msg
+            else:
+                verdict = "AC" if same_tokens(exp_p.read_text(errors="replace"), res.stdout) else "WA"
+        elif verdict == "RE":
+            note = describe_code(res.code)
+        counts[verdict] = counts.get(verdict, 0) + 1
+        col = {"AC": green, "WA": red, "RE": yellow, "TLE": blue, "??": dim}[verdict]
+        tcol = red if res.time > tl else (yellow if res.time > tl * 0.5 else dim)
+        tstr = f">{tl * 2.5:.1f}s" if verdict == "TLE" and res.time >= tl * 2.5 else f"{res.time:.3f}s"
+        print(f"  {col(verdict.ljust(3))} {t.stem:>6}  {tcol(tstr.rjust(7))}  "
+              f"{dim(fmt_mem(res.mem_kb))}  {dim(note)}")
+        if verdict == "AC":
+            continue
+        failed.append(t.stem)
+        if verdict in ("WA", "RE", "TLE") and not a.quiet:
+            if a.diff_all or len(failed) <= a.max_diffs:
+                inp_txt = t.read_text(errors="replace")
+                print(dim("    input:"))
+                print(truncate_block(inp_txt, 8))
+                if verdict == "WA" and exp_p.exists() and not checker:
+                    show_diff(exp_p.read_text(errors="replace"), res.stdout)
+                elif verdict == "WA" and checker:
+                    print(dim("    tu salida:"))
+                    print(truncate_block(res.stdout, 10))
+                if res.stderr.strip():
+                    print(dim("    stderr:"))
+                    print(truncate_block(res.stderr, 20 if verdict == "RE" else 8, 160))
+                print()
+        if a.fail_fast:
+            break
+    total = sum(counts.values())
+    ac = counts.get("AC", 0)
+    summary = "  ".join(f"{k}:{v}" for k, v in sorted(counts.items()))
+    if ac == total:
+        print(green(f"✔ {ac}/{total} AC") + dim(f"  (peor tiempo {worst:.3f}s)"))
+    else:
+        print(red(f"✘ {ac}/{total} AC") + f"  {summary}" + dim(f"  (peor tiempo {worst:.3f}s)"))
+        print(dim(f"  salidas guardadas en {rel(outdir)}/ — re-correr: ./cses test {rel(src)} "
+                  + " ".join(failed[:5])))
+    sys.exit(0 if ac == total else 1)
+
+def cmd_stress(a):
+    sol, brute = resolve_src(a.sol), resolve_src(a.brute)
+    gen = Path(a.gen)
+    if not gen.exists():
+        die(f"no existe el generador {gen}")
+    mode = "debug" if a.debug else "fast"
+    exe_s, exe_b = build(sol, mode), build(brute, "fast")
+    if gen.suffix == ".py":
+        gen_cmd = [sys.executable, str(gen)]
+    elif gen.suffix == ".cpp":
+        gen_cmd = [str(build(gen.resolve(), "fast"))]
+    else:
+        gen_cmd = [str(gen.resolve())]
+    fail_dir = sol.parent / "tests" / sol.stem
+    print(bold(f"▶ stress {rel(sol)} vs {rel(brute)}") + dim(f"  (gen: {rel(gen)}, {a.n} iteraciones)"))
+    t0 = time.time()
+    for i in range(1, a.n + 1):
+        seed = a.seed + i
+        g = subprocess.run(gen_cmd + [str(seed)], capture_output=True)
+        if g.returncode != 0:
+            die(f"el generador falló con seed {seed}:\n{g.stderr.decode()}")
+        inp = g.stdout
+        rb = execute([str(exe_b)], stdin_data=inp, hard_kill=10)
+        if rb.status != "OK":
+            die(f"la fuerza bruta dio {rb.status} con seed {seed}")
+        rs = execute([str(exe_s)], stdin_data=inp, tl=a.tl, hard_kill=max(a.tl * 3, 5))
+        bad = rs.status != "OK" or not same_tokens(rb.stdout, rs.stdout)
+        if COLOR and i % 25 == 0:
+            print(f"\r  {i}/{a.n} ok  ", end="", flush=True)
+        if bad:
+            if COLOR:
+                print("\r" + " " * 30 + "\r", end="")
+            verdict = rs.status if rs.status != "OK" else "WA"
+            print(red(f"✘ {verdict} en iteración {i} (seed {seed})"))
+            print(dim("    input:"))
+            print(truncate_block(inp.decode(errors="replace"), 20))
+            if verdict == "WA":
+                show_diff(rb.stdout, rs.stdout)
+            if rs.stderr.strip():
+                print(dim("    stderr:"))
+                print(truncate_block(rs.stderr, 15, 160))
+            if not a.no_save:
+                fail_dir.mkdir(parents=True, exist_ok=True)
+                name = f"stress{seed}"
+                (fail_dir / f"{name}.in").write_bytes(inp)
+                (fail_dir / f"{name}.out").write_text(rb.stdout)
+                print(dim(f"  guardado como test {rel(fail_dir / name)}.in/.out"))
+            sys.exit(1)
+    if COLOR:
+        print("\r" + " " * 30 + "\r", end="")
+    print(green(f"✔ {a.n} iteraciones sin diferencias") + dim(f"  ({time.time() - t0:.1f}s)"))
+
+
+# ───────────────────────────── CSES web ─────────────────────────────
+
+UA = "cses-suite/1.0 (local practice tool)"
+
+def opener(with_cookies=False):
+    handlers = []
+    jar = None
+    if with_cookies:
+        jar = http.cookiejar.MozillaCookieJar(str(COOKIE_FILE))
+        if COOKIE_FILE.exists():
+            jar.load(ignore_discard=True, ignore_expires=True)
+        handlers.append(urllib.request.HTTPCookieProcessor(jar))
+    op = urllib.request.build_opener(*handlers)
+    op.addheaders = [("User-Agent", UA)]
+    return op, jar
+
+def http_get(url, op=None):
+    op = op or opener()[0]
+    with op.open(url, timeout=20) as r:
+        return r.read()
+
+def parse_task(page):
+    title = re.search(r"<title>CSES - (.*?)</title>", page)
+    tl = re.search(r"Time limit:</b>\s*([\d.]+)\s*s", page)
+    ml = re.search(r"Memory limit:</b>\s*(\d+)\s*MB", page)
+    ins = re.findall(r"<p>Input:</p>\s*<pre>(.*?)</pre>", page, re.S)
+    outs = re.findall(r"<p>Output:</p>\s*<pre>(.*?)</pre>", page, re.S)
+    return {
+        "title": html.unescape(title.group(1)) if title else None,
+        "time_limit": float(tl.group(1)) if tl else DEFAULT_TL,
+        "memory_limit_mb": int(ml.group(1)) if ml else None,
+        "examples": [(html.unescape(i), html.unescape(o)) for i, o in zip(ins, outs)],
+    }
+
+def fetch_examples(src, tid):
+    url = f"https://cses.fi/problemset/task/{tid}"
+    try:
+        page = http_get(url).decode()
+    except Exception as e:
+        die(f"no pude bajar {url}: {e}")
+    info = parse_task(page)
+    if info["title"] in (None, "404"):
+        die(f"la tarea {tid} no existe")
+    d = tests_dir(src)
+    d.mkdir(parents=True, exist_ok=True)
+    for k, (i, o) in enumerate(info["examples"], 1):
+        name = "ex" if len(info["examples"]) == 1 else f"ex{k}"
+        (d / f"{name}.in").write_text(i if i.endswith("\n") else i + "\n")
+        (d / f"{name}.out").write_text(o if o.endswith("\n") else o + "\n")
+    meta = load_meta(src)
+    meta.update(id=int(tid), title=info["title"], url=url, time_limit=info["time_limit"],
+                memory_limit_mb=info["memory_limit_mb"])
+    save_meta(src, meta)
+    print(green(f"✔ {info['title']}") + dim(f" (tarea {tid}, TL {info['time_limit']:g}s): "
+                                            f"{len(info['examples'])} ejemplo(s) en {rel(d)}/"))
+    return info
+
+def import_zip(src, data):
+    d = tests_dir(src)
+    d.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            name = Path(info.filename).name
+            if Path(name).suffix not in (".in", ".out", ".ans"):
+                continue
+            stem, suf = Path(name).stem, Path(name).suffix
+            if suf == ".ans":
+                suf = ".out"
+            (d / f"{stem}{suf}").write_bytes(z.read(info))
+            n += suf == ".in"
+    print(green(f"✔ {n} tests importados") + dim(f" en {rel(d)}/"))
+
+def fetch_all_tests(src, tid):
+    if not COOKIE_FILE.exists():
+        die("para bajar los tests completos tenés que loguearte: ./cses login\n"
+            f"  (o bajá el zip desde https://cses.fi/problemset/tests/{tid}/ y usá ./cses import)")
+    op, jar = opener(with_cookies=True)
+    url = f"https://cses.fi/problemset/tests/{tid}/"
+    try:
+        page = http_get(url, op).decode()
+    except Exception as e:
+        die(f"no pude abrir {url}: {e}")
+    tok = re.search(r'name="csrf_token" value="([0-9a-f]+)"', page)
+    if not tok or "download" not in page:
+        die("CSES no me dio el formulario de descarga: puede que la sesión haya expirado "
+            "(./cses login) o que todavía no tengas acceso a los tests de esta tarea")
+    body = urllib.parse.urlencode({"csrf_token": tok.group(1), "download": "true"}).encode()
+    req = urllib.request.Request(url, data=body)
+    with op.open(req, timeout=60) as r:
+        data = r.read()
+    if not data.startswith(b"PK"):
+        die("la respuesta no es un zip; probá bajarlo a mano y usar ./cses import")
+    jar.save(ignore_discard=True, ignore_expires=True)
+    import_zip(src, data)
+
+def cmd_fetch(a):
+    src = resolve_src(a.file)
+    tid = a.id or task_id_of(src)
+    if not tid:
+        die("no sé qué tarea es: pasá el id (`./cses fetch archivo 1068`) o una URL")
+    tid = re.search(r"(\d+)", str(tid)).group(1)
+    fetch_examples(src, tid)
+    if a.all:
+        fetch_all_tests(src, tid)
+
+def cmd_import(a):
+    src = resolve_src(a.file)
+    zp = Path(a.zip)
+    if not zp.exists():
+        die(f"no existe {zp}")
+    import_zip(src, zp.read_bytes())
+
+def cmd_login(a):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    op, jar = opener(with_cookies=True)
+    page = http_get("https://cses.fi/login", op).decode()
+    tok = re.search(r'name="csrf_token" value="([0-9a-f]+)"', page)
+    if not tok:
+        die("no encontré el csrf_token en la página de login")
+    user = a.user or input("usuario CSES: ")
+    pw = getpass.getpass("contraseña: ")
+    body = urllib.parse.urlencode({"csrf_token": tok.group(1), "nick": user, "pass": pw}).encode()
+    with op.open(urllib.request.Request("https://cses.fi/login", data=body), timeout=20) as r:
+        res = r.read().decode(errors="replace")
+    if "logout" not in res.lower():
+        die("login fallido (¿usuario/contraseña?)")
+    jar.save(ignore_discard=True, ignore_expires=True)
+    os.chmod(COOKIE_FILE, 0o600)
+    print(green(f"✔ logueado como {user}") + dim(f" (sesión en {COOKIE_FILE})"))
+
+def cmd_new(a):
+    p = Path(a.name)
+    if p.suffix != ".cpp":
+        p = p.with_suffix(".cpp")
+    tid = None
+    if a.id:
+        tid = re.search(r"(\d+)", a.id).group(1)
+    if p.exists():
+        print(yellow(f"{rel(p)} ya existe, no lo piso"))
+    else:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tpl = TEMPLATE.read_text()
+        url = f"https://cses.fi/problemset/task/{tid}" if tid else ""
+        p.write_text(tpl.replace("{{URL}}", url))
+        print(green(f"✔ creado {rel(p)}"))
+    if tid:
+        fetch_examples(p.resolve(), tid)
+
+def cmd_clean(a):
+    if BUILD.exists():
+        shutil.rmtree(BUILD)
+    print(green("✔ .build/ borrado"))
+
+def cmd_info(a):
+    src = resolve_src(a.file)
+    meta = load_meta(src)
+    print(json.dumps(meta, indent=2, ensure_ascii=False) if meta else "(sin metadata)")
+    print(f"tests: {len(list_tests(src))} en {rel(tests_dir(src))}/")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="cses", description="Suite para practicar CSES.")
+    sp = ap.add_subparsers(dest="cmd", metavar="comando")
+
+    def add(name, fn, help, aliases=()):
+        p = sp.add_parser(name, help=help, aliases=list(aliases))
+        p.set_defaults(fn=fn)
+        return p
+
+    p = add("new", cmd_new, "crear solución desde el template (y bajar ejemplos)", ["n"])
+    p.add_argument("name", help="ej: introductory/weird")
+    p.add_argument("id", nargs="?", help="id o URL de la tarea en CSES")
+
+    p = add("build", cmd_build, "compilar", ["b"])
+    p.add_argument("file")
+    p.add_argument("-d", "--debug", action="store_true", help="sanitizers + _GLIBCXX_DEBUG")
+    p.add_argument("-f", "--force", action="store_true", help="recompilar aunque esté al día")
+
+    p = add("run", cmd_run, "compilar y correr (input por teclado o archivo)", ["r"])
+    p.add_argument("file")
+    p.add_argument("input", nargs="?", help="archivo de input o nombre de test (ej: ex, 3)")
+    p.add_argument("-d", "--debug", action="store_true")
+
+    p = add("test", cmd_test, "compilar y correr contra los tests, con diff", ["t"])
+    p.add_argument("file")
+    p.add_argument("only", nargs="*", help="correr solo estos tests (ej: 1 5 ex)")
+    p.add_argument("-d", "--debug", action="store_true")
+    p.add_argument("-t", "--tl", type=float, help="time limit en segundos (default: el de CSES)")
+    p.add_argument("-x", "--fail-fast", action="store_true", help="parar en el primer fallo")
+    p.add_argument("-q", "--quiet", action="store_true", help="no mostrar diffs")
+    p.add_argument("-a", "--diff-all", action="store_true", help="mostrar diff de todos los fallos")
+    p.add_argument("--max-diffs", type=int, default=3, help="diffs a mostrar (default 3)")
+
+    p = add("stress", cmd_stress, "comparar solución vs fuerza bruta con inputs aleatorios", ["s"])
+    p.add_argument("sol")
+    p.add_argument("brute")
+    p.add_argument("gen", help="generador .py/.cpp/ejecutable; recibe la seed como argv[1]")
+    p.add_argument("-n", type=int, default=500, help="iteraciones (default 500)")
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("-t", "--tl", type=float, default=DEFAULT_TL)
+    p.add_argument("-d", "--debug", action="store_true")
+    p.add_argument("--no-save", action="store_true", help="no guardar el contraejemplo como test")
+
+    p = add("fetch", cmd_fetch, "bajar ejemplos de CSES (--all: tests completos)", ["f"])
+    p.add_argument("file")
+    p.add_argument("id", nargs="?", help="id o URL de la tarea (si no, se infiere)")
+    p.add_argument("--all", action="store_true", help="bajar todos los tests (requiere login)")
+
+    p = add("import", cmd_import, "importar un zip de tests bajado de CSES")
+    p.add_argument("file")
+    p.add_argument("zip")
+
+    p = add("login", cmd_login, "loguearse en CSES (para fetch --all)")
+    p.add_argument("user", nargs="?")
+
+    p = add("info", cmd_info, "ver metadata y tests de una solución")
+    p.add_argument("file")
+
+    add("clean", cmd_clean, "borrar binarios y headers precompilados")
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("help", "h"):
+        sys.argv[1] = "--help"
+    a = ap.parse_args()
+    if not a.cmd:
+        ap.print_help()
+        return
+    try:
+        a.fn(a)
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
