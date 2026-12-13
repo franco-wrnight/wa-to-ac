@@ -18,7 +18,7 @@ Requiere solo `g++`, `gcc` y `python3` (sin dependencias de pip).
 Ese es el ciclo normal: editar → `./cses test` → repetir.
 
 > Tip: agregá un alias en tu `~/.zshrc` para usarlo desde cualquier carpeta del repo:
-> `alias cses="$HOME/src/cses-solutions/cses"`
+> `alias cses="$HOME/src/wa-to-ac/cses"`
 
 ## Comandos
 
@@ -161,7 +161,7 @@ o los modos, editá `COMMON` y `MODES` al principio de `./cses`.
 ## Estructura del proyecto
 
 ```
-cses-solutions/
+wa-to-ac/
 ├── cses                        # la herramienta (Python, un solo archivo, sin dependencias)
 ├── README.md
 ├── .gitignore
