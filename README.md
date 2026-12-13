@@ -1,4 +1,6 @@
-# CSES solutions
+# wa-to-ac
+
+> De `WA` a `AC`: soluciones en C++ del CSES Problem Set y la suite que las prueba.
 
 Soluciones del [CSES Problem Set](https://cses.fi/problemset/) y una pequeña suite (`./cses`)
 para compilar rápido, correr contra los tests con diff y hacer stress testing.
