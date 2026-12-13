@@ -1,24 +1,58 @@
 # wa-to-ac
 
-> De `WA` a `AC`: soluciones en C++ del CSES Problem Set y la suite que las prueba.
+> De `WA` a `AC`: mi práctica de programación competitiva en C++ y la suite que la prueba.
 
-Soluciones del [CSES Problem Set](https://cses.fi/problemset/) y una pequeña suite (`./cses`)
-para compilar rápido, correr contra los tests con diff y hacer stress testing.
+Los ejercicios del libro *Verano Algorítmico* (con tests generados y verificados), lo que resuelva
+de [CSES](https://cses.fi/problemset/), Codeforces o AtCoder, y una pequeña suite (`./cses`) para
+compilar rápido, correr contra los tests con diff, hacer stress testing y cargar los tests en CPH.
 
 Requiere solo `g++`, `gcc` y `python3` (sin dependencias de pip).
 
 ## Inicio rápido
 
 ```bash
-./cses new sorting/distinct 1621      # crea sorting/distinct.cpp + baja los ejemplos
+./cses new extra/cses/sorting/distinct 1621   # crea el .cpp + baja los ejemplos
 # ... escribís la solución ...
-./cses test sorting/distinct          # compila y corre todos los tests con diff
+./cses test extra/cses/sorting/distinct       # compila y corre todos los tests con diff
 ```
 
 Ese es el ciclo normal: editar → `./cses test` → repetir.
 
 > Tip: agregá un alias en tu `~/.zshrc` para usarlo desde cualquier carpeta del repo:
 > `alias cses="$HOME/src/wa-to-ac/cses"`
+
+## Ejercicios del libro (`verano/`)
+
+Cada capítulo tiene su carpeta (`verano/cap01/`, `verano/cap02/`, …) con un `.cpp` por ejercicio
+y sus tests en `tests/<ejercicio>/`: el ejemplo del enunciado (`ex`), bordes (`b*`), aleatorios
+(`r*`) y grandes (`g*`: n máximo, overflow, tiempo). Cada `tests/<ejercicio>/casos.md` dice qué
+prueba cada caso, para cuando uno falla y no sabes por qué.
+
+1. **Una vez por clon** (y cuando lleguen tests nuevos): `./cses cph verano` carga los tests en CPH.
+2. Abre el ejercicio en VS Code (ej. `verano/cap01/repetitions.cpp`): CPH ya muestra los casos
+   chicos. Itera con *Run All*.
+3. **Antes de enviar**: `./cses test verano/cap01/repetitions` corre el set completo, incluidos
+   los grandes que no caben cómodos en el panel de CPH.
+
+Por qué hace falta `./cses cph`: CPH guarda los casos en `.cph/` con un nombre que depende de la
+ruta absoluta del archivo en tu PC, así que no se pueden versionar. El comando los arma en tu
+máquina a partir de `tests/`; si agregaste casos a mano en CPH, los conserva.
+
+| Capítulo | Ejercicios con tests |
+|---|---|
+| `cap01` | `weird` (CSES 1068), `missing-number` (CSES 1083), `repetitions` (CSES 1069), `increasing-array` (CSES 1094), `watermelon` (CF 4A) |
+
+El desafío de bajo nivel del capítulo 1 (`flush-costo.cpp` con `strace`) no tiene tests: es de medir.
+
+Las soluciones de referencia, las fuerzas brutas y los generadores con que se hicieron los tests
+están en [`soluciones/`](soluciones/README.md) (spoilers: no la abras mientras practicas).
+Sirven para regenerar los tests con `python3 scripts/gentests.py verano/cap01` y para hacerle
+stress a tu solución:
+
+```bash
+./cses stress verano/cap01/repetitions \
+    soluciones/verano/cap01/repetitions/brute.py soluciones/verano/cap01/repetitions/gen.py
+```
 
 ## Comandos
 
@@ -31,7 +65,8 @@ Cada comando tiene un alias de una letra (`n`, `b`, `r`, `t`, `s`, `f`).
 | `./cses test <archivo> [tests...]` | Compila (si cambió) y corre contra los tests: veredicto, tiempo, memoria y diff. |
 | `./cses run <archivo> [input]` | Compila y corre. Sin input lee del teclado (terminá con Ctrl‑D); el input puede ser un archivo o el nombre de un test (`ex`, `3`). |
 | `./cses build <archivo>` | Solo compila e imprime la ruta del binario. `-f` fuerza la recompilación. |
-| `./cses stress <sol> <brute> <gen>` | Compara tu solución contra una fuerza bruta con inputs aleatorios. |
+| `./cses stress <sol> <brute> <gen>` | Compara tu solución contra una fuerza bruta con inputs aleatorios. La fuerza bruta y el generador pueden ser `.cpp`, `.py` o un ejecutable. |
+| `./cses cph [rutas...]` | Carga los `tests/` en CPH (archivos o carpetas; sin rutas, todo el repo). Los casos de más de 8 KB quedan solo para `./cses test` (`--max-kb` lo cambia). |
 | `./cses fetch <archivo> [id]` | (Re)baja los ejemplos. `--all` baja todos los tests (requiere `login`). |
 | `./cses import <archivo> <zip>` | Importa el zip de tests que bajaste a mano de CSES. |
 | `./cses login` | Inicia sesión en CSES (para `fetch --all`). |
@@ -136,6 +171,11 @@ dbg(n, v, mp);   // stderr: [L12] n = 5 | v = {1, 2, 3} | mp = {(1, 2), (3, 4)}
 Imprime vectores, sets, maps, pares, tuplas, colas, pilas, priority_queue y combinaciones de ellos.
 En CSES `LOCAL` no está definido, así que `dbg` no hace nada y podés enviar el código sin borrarlo.
 
+CPH y Code Runner compilan con `-DLOCAL` pero sin `-I lib`, así que ahí no encuentran `debug.h`:
+el template lo detecta con `__has_include` y `dbg` queda mudo en vez de dar error de compilación.
+Si quieres que imprima también ahí, agrega `-I/ruta/absoluta/a/wa-to-ac/lib` a
+`cph.language.cpp.Args`, y `-I$workspaceRoot/lib` al comando de C++ de Code Runner.
+
 ## Por qué compila rápido
 
 - **Header precompilado:** `<bits/stdc++.h>` se precompila una sola vez por modo (tarda unos 3–4 s la primera vez)
@@ -164,29 +204,31 @@ o los modos, editá `COMMON` y `MODES` al principio de `./cses`.
 wa-to-ac/
 ├── cses                        # la herramienta (Python, un solo archivo, sin dependencias)
 ├── README.md
-├── .gitignore
-├── lib/
-│   └── debug.h                 # dbg(...), solo se incluye con -DLOCAL
+├── lib/                        # biblioteca: debug.h y lo que vayas probando (DSU, segtree, …)
 ├── templates/
 │   └── template.cpp            # template que usa `./cses new`
 │
-├── introductory/               # una carpeta por sección del problem set
-│   ├── weird.cpp               # <sección>/<problema>.cpp
-│   └── tests/
-│       └── weird/              # tests de introductory/weird.cpp
-│           ├── ex.in / ex.out  # ejemplo del enunciado
-│           ├── 1.in / 1.out …  # tests completos (fetch --all / import) o propios
-│           ├── stress<seed>.*  # casos guardados por `./cses stress`
-│           ├── checker.py      # opcional, para problemas con varias respuestas
-│           └── meta.json       # id de la tarea, time limit, etc.
+├── verano/                     # ejercicios del libro, un capítulo por carpeta
+│   └── cap01/
+│       ├── repetitions.cpp     # tu solución
+│       ├── …
+│       └── tests/
+│           └── repetitions/
+│               ├── ex.in / ex.out      # ejemplo del enunciado
+│               ├── b*, r*, g*          # bordes, aleatorios y grandes (generados)
+│               ├── casos.md            # qué prueba cada caso
+│               └── meta.json           # título, URL, time limit, casos generados
 │
-├── 1069.cpp                    # soluciones sueltas en la raíz (sin sección)
-├── 1083.cpp
-├── 1094.cpp
-├── tests/                      # tests de las soluciones sueltas de la raíz
-│   ├── 1069/
-│   └── 1083/
+├── extra/                      # lo que resuelvas fuera del libro (se crea con `./cses new`)
+│   ├── cses/<sección>/         #   ej. extra/cses/sorting/distinct.cpp
+│   ├── cf/                     #   ej. extra/cf/1915a.cpp
+│   └── atcoder/
 │
+├── soluciones/                 # ⚠ spoilers: referencia + fuerza bruta + generador por ejercicio
+├── scripts/
+│   └── gentests.py             # genera y verifica los tests de verano/ desde soluciones/
+│
+├── .cph/ (en cada carpeta)     # casos de CPH, generados por `./cses cph` (ignorado por git)
 └── .build/                     # generado por ./cses (ignorado por git; `./cses clean` lo borra)
     ├── bin/{fast,debug}/…      # binarios + .flags (para la compilación incremental)
     ├── pch/                    # <bits/stdc++.h> precompilado por modo
@@ -194,4 +236,5 @@ wa-to-ac/
     └── runner, runner.c        # helper en C que mide la memoria real (maxrss) del programa
 ```
 
-Regla general: los tests de `<dir>/<nombre>.cpp` viven en `<dir>/tests/<nombre>/`.
+Regla general: los tests de `<dir>/<nombre>.cpp` viven en `<dir>/tests/<nombre>/`. Puedes agregar
+casos tuyos ahí con cualquier nombre que no sea de los generados (ej. `mio1.in` / `mio1.out`).

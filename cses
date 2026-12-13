@@ -491,19 +491,25 @@ def cmd_test(a):
                   + " ".join(failed[:5])))
     sys.exit(0 if ac == total else 1)
 
+def program_cmd(name, what):
+    """Comando para correr un .py, un .cpp (lo compila) o un ejecutable. Sin extensión prueba .cpp y .py."""
+    p = Path(name)
+    if not p.suffix:
+        p = next((q for q in (p.with_suffix(".cpp"), p.with_suffix(".py")) if q.exists()), p)
+    if not p.exists():
+        die(f"no existe {what} {name}")
+    if p.suffix == ".py":
+        return [sys.executable, str(p.resolve())], p
+    if p.suffix == ".cpp":
+        return [str(build(p.resolve(), "fast"))], p
+    return [str(p.resolve())], p
+
 def cmd_stress(a):
-    sol, brute = resolve_src(a.sol), resolve_src(a.brute)
-    gen = Path(a.gen)
-    if not gen.exists():
-        die(f"no existe el generador {gen}")
+    sol = resolve_src(a.sol)
     mode = "debug" if a.debug else "fast"
-    exe_s, exe_b = build(sol, mode), build(brute, "fast")
-    if gen.suffix == ".py":
-        gen_cmd = [sys.executable, str(gen)]
-    elif gen.suffix == ".cpp":
-        gen_cmd = [str(build(gen.resolve(), "fast"))]
-    else:
-        gen_cmd = [str(gen.resolve())]
+    exe_s = build(sol, mode)
+    cmd_b, brute = program_cmd(a.brute, "la fuerza bruta")
+    gen_cmd, gen = program_cmd(a.gen, "el generador")
     fail_dir = sol.parent / "tests" / sol.stem
     print(bold(f"▶ stress {rel(sol)} vs {rel(brute)}") + dim(f"  (gen: {rel(gen)}, {a.n} iteraciones)"))
     t0 = time.time()
@@ -513,7 +519,7 @@ def cmd_stress(a):
         if g.returncode != 0:
             die(f"el generador falló con seed {seed}:\n{g.stderr.decode()}")
         inp = g.stdout
-        rb = execute([str(exe_b)], stdin_data=inp, hard_kill=10)
+        rb = execute(cmd_b, stdin_data=inp, hard_kill=10)
         if rb.status != "OK":
             die(f"la fuerza bruta dio {rb.status} con seed {seed}")
         rs = execute([str(exe_s)], stdin_data=inp, tl=a.tl, hard_kill=max(a.tl * 3, 5))
@@ -695,6 +701,104 @@ def cmd_new(a):
     if tid:
         fetch_examples(p.resolve(), tid)
 
+# ───────────────────────────── CPH ─────────────────────────────
+# CPH (Competitive Programming Helper) guarda los casos de cada archivo en
+# <carpeta>/.cph/.<archivo>_<md5 de la ruta absoluta>.prob (JSON). Como el nombre depende de la
+# ruta absoluta, esos archivos no se versionan: `./cses cph` los arma en tu máquina desde tests/.
+
+CPH_MAX_KB = 8  # CPH muestra cada caso entero en un textarea: los más grandes llenan el panel
+
+CPH_GROUPS = [("cses.fi", "CSES"), ("codeforces.com", "Codeforces"), ("atcoder.jp", "AtCoder")]
+
+def logical_abspath(p):
+    """Ruta absoluta como la ve VS Code: si entraste por un symlink, respeta $PWD."""
+    base = os.getcwd()
+    pwd = os.environ.get("PWD")
+    try:
+        if pwd and os.path.samefile(pwd, base):
+            base = pwd
+    except OSError:
+        pass
+    return os.path.normpath(os.path.join(base, str(p)))
+
+def cph_prob_path(src_path):
+    h = hashlib.md5(src_path.encode()).hexdigest()
+    return Path(src_path).parent / ".cph" / f".{Path(src_path).name}_{h}.prob"
+
+def cph_targets(names):
+    out = []
+    for name in names:
+        p = Path(name)
+        if p.is_dir():
+            out += sorted(q for q in p.rglob("*.cpp")
+                          if not any(part.startswith(".") or part == "tests" for part in q.parts)
+                          and tests_dir(q.resolve()).is_dir())
+        else:
+            p = p if p.suffix == ".cpp" else p.with_suffix(".cpp")
+            if not p.exists():
+                die(f"no existe {p}")
+            out.append(p)
+    return out
+
+def cph_sync(src, max_kb):
+    """Escribe el .prob de CPH para src. Devuelve (casos en CPH, grandes omitidos, tuyos conservados)."""
+    real = src.resolve()
+    tests = sorted(list_tests(real), key=lambda t: (not t.stem.startswith("ex"), natural_key(t)))
+    meta = load_meta(real)
+    casos, grandes, todos = [], [], set()
+    for t in tests:
+        exp = next((q for q in (t.with_suffix(".out"), t.with_suffix(".ans")) if q.exists()), None)
+        if exp is None:
+            continue
+        inp, out = t.read_text(), exp.read_text()
+        todos.add(inp.strip())
+        if len(inp.encode()) + len(out.encode()) > max_kb * 1024:
+            grandes.append(t.stem)
+        else:
+            casos.append((inp, out))
+    url = meta.get("url", "")
+    conservados = 0
+    for sp in dict.fromkeys([logical_abspath(src), str(real)]):  # sin duplicados, en orden
+        pp = cph_prob_path(sp)
+        old = json.loads(pp.read_text()) if pp.exists() else {}
+        # los casos que agregaste a mano en CPH se conservan (los que no vienen de tests/)
+        mios = [(tc["input"], tc["output"]) for tc in old.get("tests", [])
+                if tc.get("input", "").strip() not in todos]
+        conservados = max(conservados, len(mios))
+        prob = dict(old)
+        prob.update({
+            "name": meta.get("title") or src.stem,
+            "url": url,
+            "interactive": False,
+            "memoryLimit": meta.get("memory_limit_mb") or 256,
+            "timeLimit": int(round((meta.get("time_limit") or DEFAULT_TL) * 1000)),
+            "group": old.get("group") or next((g for k, g in CPH_GROUPS if k in url), "Local"),
+            "tests": [{"id": k, "input": i, "output": o}
+                      for k, (i, o) in enumerate(casos + mios, 1)],
+            "srcPath": sp,
+            "local": not url,
+        })
+        pp.parent.mkdir(exist_ok=True)
+        pp.write_text(json.dumps(prob, ensure_ascii=False))
+    return len(casos), grandes, conservados
+
+def cmd_cph(a):
+    targets = cph_targets(a.paths or ["."])
+    if not targets:
+        die("no encontré archivos .cpp con tests/ ahí")
+    for src in targets:
+        if not tests_dir(src.resolve()).is_dir():
+            print(yellow(f"  {rel(src)}: no tiene tests/, lo salto"))
+            continue
+        n, grandes, mios = cph_sync(src, a.max_kb)
+        extra = []
+        if grandes:
+            extra.append(f"{len(grandes)} grandes solo en ./cses test: {' '.join(grandes)}")
+        if mios:
+            extra.append(f"conservé {mios} tuyos de CPH")
+        print(green("✔ ") + f"{rel(src)}: {n} casos en CPH" + (dim(f"  ({'; '.join(extra)})") if extra else ""))
+    print(dim("  abre el archivo en VS Code (o cámbiate de pestaña y vuelve) para que CPH los cargue"))
+
 def cmd_clean(a):
     if BUILD.exists():
         shutil.rmtree(BUILD)
@@ -764,6 +868,11 @@ def main():
 
     p = add("info", cmd_info, "ver metadata y tests de una solución")
     p.add_argument("file")
+
+    p = add("cph", cmd_cph, "cargar los tests/ en CPH (archivos o carpetas; default: todo el repo)")
+    p.add_argument("paths", nargs="*", help="ej: verano/cap01 o verano/cap01/weird.cpp")
+    p.add_argument("--max-kb", type=int, default=CPH_MAX_KB,
+                   help=f"no pasar a CPH casos más grandes que esto (default {CPH_MAX_KB})")
 
     add("clean", cmd_clean, "borrar binarios y headers precompilados")
 
