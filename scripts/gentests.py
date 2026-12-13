@@ -42,7 +42,7 @@ FLAGS = {
     "san": ["-std=gnu++20", "-O1", "-g", "-pipe", "-fsanitize=address,undefined",
             "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-D_GLIBCXX_DEBUG"],
 }
-BRUTE_TIMEOUT = 10.0  # s; si la fuerza bruta no termina, el caso se confirma por respuesta conocida
+BRUTE_TIMEOUT = 3.0   # s; si la fuerza bruta no termina, el caso se confirma por respuesta conocida
 CPH_MAX_KB = 8        # mismo umbral que `./cses cph`: más grande que esto solo va a ./cses test
 WORKERS = os.cpu_count() or 2
 COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
@@ -94,6 +94,20 @@ def iguales(a, b):
     return a.split() == b.split()
 
 
+CHK = None  # chequear(inp, salida, esperado) del checker.py del problema, si tiene varias respuestas
+
+
+def acepta(inp, salida, esperado):
+    if CHK is None:
+        return iguales(salida, esperado)
+    try:
+        CHK(inp, salida, esperado)
+        return True
+    except (AssertionError, ValueError, IndexError) as e:
+        print(dim(f"      checker: {e}"))
+        return False
+
+
 def recorte(s, n=300):
     s = s if len(s) <= n else s[:n] + f"… ({len(s)} caracteres)"
     return "\n".join("      " + ln for ln in s.splitlines())
@@ -132,7 +146,7 @@ def stress(ref, brute, gen, n, seed):
                 raise Falla(f"stress #{i}: la fuerza bruta falló ({be.strip()[:200]})\n{recorte(inp)}")
             if ro is None:
                 raise Falla(f"stress #{i}: la referencia falló ({re_.strip()[:400]})\n{recorte(inp)}")
-            if not iguales(ro, bo):
+            if not acepta(inp, ro, bo):
                 raise Falla(f"stress #{i}: ref y brute difieren\n    input:\n{recorte(inp)}\n"
                             f"    ref:\n{recorte(ro)}\n    brute:\n{recorte(bo)}")
 
@@ -159,12 +173,12 @@ def verificar_casos(ref_san, ref_fast, brute, gen, casos):
             raise Falla(f"{nombre}: la referencia con sanitizers falló:\n{recorte(re_, 1500)}")
         por = []
         if esperado is not None:
-            if not iguales(ro, esperado):
+            if not acepta(inp, ro, esperado):
                 raise Falla(f"{nombre}: ref no coincide con la respuesta conocida\n"
                             f"    ref:\n{recorte(ro)}\n    esperado:\n{recorte(esperado)}")
             por.append("respuesta conocida")
         if bo is not None:
-            if not iguales(ro, bo):
+            if not acepta(inp, ro, bo):
                 raise Falla(f"{nombre}: ref y brute difieren\n    ref:\n{recorte(ro)}\n"
                             f"    brute:\n{recorte(bo)}")
             por.append("brute")
@@ -223,6 +237,9 @@ def escribir(tdir, gen, ruta_sol, hechos):
         "`ex` es el ejemplo del enunciado, `b*` son bordes, `r*` aleatorios y `g*` grandes.\n"
         f"A CPH solo pasan los de menos de {CPH_MAX_KB} KB (los demás llenan el panel); el set\n"
         "completo, con los grandes, se corre con `./cses test`.\n\n"
+        + ("**Varias respuestas válidas:** `./cses test` usa `checker.py`; CPH compara exacto, así que\n"
+           "en CPH un WA puede ser otra respuesta correcta.\n\n" if (tdir / "checker.py").exists() or CHK else "")
+        +
         "| caso | qué prueba | input | en CPH |\n|---|---|---|---|\n" + "\n".join(filas) + "\n")
     return cambiados
 
@@ -239,7 +256,15 @@ def comparar_existentes(tdir, hechos):
 
 
 def procesar(ruta, pdir, a):
+    global CHK
     gen = cargar_gen(pdir / "gen.py")
+    chk = pdir / "checker.py"
+    CHK = None
+    if chk.exists():
+        spec = importlib.util.spec_from_file_location(f"chk_{pdir.name}", chk)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        CHK = mod.chequear
     ref = pdir / "ref.cpp"
     brute = next((p for p in (pdir / "brute.py", pdir / "brute.cpp") if p.exists()), None)
     if not ref.exists() or brute is None:
@@ -272,6 +297,10 @@ def procesar(ruta, pdir, a):
         print(f"  check   tests en {tdir.relative_to(ROOT)}/ al día {green('✔')}")
     else:
         n = escribir(tdir, gen, (pdir.relative_to(ROOT)).as_posix(), hechos)
+        if chk.exists():
+            (tdir / "checker.py").write_text(chk.read_text())
+        else:
+            (tdir / "checker.py").unlink(missing_ok=True)
         print(f"  escrito {tdir.relative_to(ROOT)}/ " + dim(f"({len(hechos)} casos, {n} nuevos o cambiados)"))
         src = ROOT / ruta / f"{pdir.name}.cpp"
         if not src.exists():
