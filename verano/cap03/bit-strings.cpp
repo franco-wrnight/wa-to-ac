@@ -14,4 +14,16 @@ int main() {
     ios::sync_with_stdio(false);
     cin.tie(nullptr);
 
+    ll ans = 1;
+    int n;
+    cin >> n;
+
+    ll exp = 2;
+    for(int i = 0; i < n; i++){
+        ans = (ans * exp) % 1000000007;
+    }
+
+
+    cout << ans << "\n";
+
 }

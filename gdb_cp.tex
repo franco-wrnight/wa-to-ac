@@ -1,0 +1,141 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+
+\setlength{\textwidth}{17.5cm}
+\setlength{\textheight}{25cm}
+\setlength{\oddsidemargin}{-0.6cm}
+\setlength{\evensidemargin}{-0.6cm}
+\setlength{\topmargin}{-1.5cm}
+\setlength{\headheight}{0pt}
+\setlength{\headsep}{0pt}
+\setlength{\footskip}{0.9cm}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+
+\newcommand{\seccion}[1]{
+  \vspace{6pt}
+  {\large\bfseries #1}
+  \vspace{1pt}
+  \rule{\textwidth}{0.5pt}
+  \vspace{2pt}
+}
+
+\pagestyle{plain}
+
+\begin{document}
+
+\begin{center}
+{\LARGE\bfseries Guía rápida de GDB para Programación Competitiva}\\[3pt]
+{\small Depuración eficiente en C++ para jueces en línea (CSES, Codeforces, AtCoder, ICPC)}
+\end{center}
+\vspace{2pt}
+\rule{\textwidth}{0.6pt}
+\vspace{2pt}
+
+\seccion{Compilación para depurar}
+Siempre compila con símbolos de depuración y sin optimizaciones agresivas. En CP añade \texttt{-DLOCAL} para activar macros tipo \texttt{dbg(...)} localmente sin romper el envío al juez. Los sanitizers detectan desbordes de \texttt{vector}, overflow con signo y uso de memoria liberada; ejecutar bajo GDB permite ver exactamente la línea donde falla.
+
+\begin{verbatim}
+g++ -std=c++20 -O0 -g -Wall -Wextra -fsanitize=address,undefined -DLOCAL \
+    sol.cpp -o sol
+\end{verbatim}
+
+\seccion{Archivo ~/.gdbinit}
+Ahorra tiempo en cada sesión:
+
+\begin{verbatim}
+set pagination off
+set confirm off
+set print pretty on
+set print array on
+set print elements 300
+set print object on
+\end{verbatim}
+
+\seccion{Flujo de trabajo típico}
+\begin{enumerate}
+\item \texttt{gdb ./sol}
+\item \texttt{(gdb) break sol.cpp:42} (o \texttt{b main})
+\item \texttt{(gdb) run < tests/ex.in}
+\item Al romper: \texttt{n} (siguiente), \texttt{s} (entrar), \texttt{c} (continuar), \texttt{finish}
+\item \texttt{p mi\_variable} o \texttt{print mi\_vector}
+\item \texttt{bt} para ver la pila ante \texttt{RE}/\texttt{crash}
+\item \texttt{q} para salir
+\end{enumerate}
+
+\seccion{Comandos esenciales}
+\begin{tabular}{@{}ll@{}}
+\hline
+\textbf{Comando} & \textbf{Qué hace} \\
+\hline
+\texttt{b archivo.cpp:línea} & Breakpoint en línea \\
+\texttt{b func} & Breakpoint al entrar a función \\
+\texttt{b ... if cond} & Breakpoint condicional \\
+\texttt{r < archivo.in} & Ejecutar con entrada redirigida \\
+\texttt{n} & Siguiente línea (no entra a funciones) \\
+\texttt{s} & Entrar a función \\
+\texttt{c} & Continuar hasta siguiente breakpoint \\
+\texttt{finish} & Salir de la función actual \\
+\texttt{p expr} & Imprimir valor de expresión \\
+\texttt{display expr} & Imprimir expr en cada parada \\
+\texttt{info b} & Listar breakpoints \\
+\texttt{info locals} & Variables locales \\
+\texttt{bt} & Backtrace (pila de llamadas) \\
+\texttt{watch expr} & Parar cuando expr cambie \\
+\texttt{up / down} & Subir/bajar en la pila \\
+\hline
+\end{tabular}
+
+\seccion{Técnicas específicas para CP}
+\begin{itemize}
+\item \textbf{Crash / RE:} ejecuta bajo GDB; al parar usa \texttt{bt} y \texttt{info locals} para ver la línea exacta y el valor de los índices.
+\item \textbf{Bucle infinito:} \texttt{Ctrl+C} en GDB, luego \texttt{bt} para ver dónde está atascado.
+\item \textbf{Resultado incorrecto (WA):} pon breakpoint antes de imprimir la respuesta e inspecciona con \texttt{p}.
+\item \textbf{Entrada grande:} usa \texttt{run < tests/g1.in} y acota con breakpoints condicionales (\texttt{b sol.cpp:100 if i == 5000}).
+\item \textbf{Sanitizers:} si el programa aborta, GDB detiene en la línea exacta del desborde.
+\end{itemize}
+
+\seccion{Ejemplo práctico}
+Problema: dada una secuencia, imprime las longitudes de las repeticiones consecutivas.
+
+\begin{verbatim}
+#include <bits/stdc++.h>
+using namespace std;
+
+int main() {
+    int n; cin >> n;
+    vector<int> a(n);
+    for (int &x : a) cin >> x;
+
+    int i = 0;
+    while (i < n) {
+        int j = i;
+        while (j < n && a[j] == a[i]) j++;
+        cout << j - i << '\n';
+        i = j;
+    }
+    return 0;
+}
+\end{verbatim}
+
+Sesión GDB:
+
+\begin{verbatim}
+g++ -O0 -g -fsanitize=address -DLOCAL reps.cpp -o reps
+gdb ./reps
+(gdb) b reps.cpp:13
+(gdb) run < ex.in
+(gdb) p i
+(gdb) p j
+(gdb) p a[i]
+(gdb) n
+...
+(gdb) q
+\end{verbatim}
+
+\vfill
+\begin{center}
+{\footnotesize Generado para uso personal en programación competitiva — Diseñado para caber en una página}
+\end{center}
+
+\end{document}

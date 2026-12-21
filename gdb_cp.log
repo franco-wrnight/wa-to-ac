@@ -1,0 +1,105 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.29 (TeX Live 2026) (preloaded format=pdflatex 2026.12.13)  18 DEC 2026 12:18
+entering extended mode
+ restricted \write18 enabled.
+ %&-line parsing enabled.
+**gdb_cp.tex
+(./gdb_cp.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2026-03-20>
+(/usr/share/texlive/texmf-dist/tex/latex/base/article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+(/usr/share/texlive/texmf-dist/tex/latex/base/size10.clo
+File: size10.clo 2025/01/22 v1.4n Standard LaTeX file (size option)
+)
+\c@part=\count275
+\c@section=\count276
+\c@subsection=\count277
+\c@subsubsection=\count278
+\c@paragraph=\count279
+\c@subparagraph=\count280
+\c@figure=\count281
+\c@table=\count282
+\abovecaptionskip=\skip49
+\belowcaptionskip=\skip50
+\bibindent=\dimen150
+)
+(/usr/share/texlive/texmf-dist/tex/latex/base/inputenc.sty
+Package: inputenc 2024/02/08 v1.3d Input encoding file
+\inpenc@prehook=\toks17
+\inpenc@posthook=\toks18
+)
+(/usr/share/texlive/texmf-dist/tex/latex/l3backend/l3backend-pdftex.def
+File: l3backend-pdftex.def 2026-02-18 L3 backend support: PDF output (pdfTeX)
+\l__color_backend_stack_int=\count283
+)
+No file gdb_cp.aux.
+\openout1 = `gdb_cp.aux'.
+
+LaTeX Font Info:    Checking defaults for OML/cmm/m/it on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for OMS/cmsy/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for OT1/cmr/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for T1/cmr/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for TS1/cmr/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for OMX/cmex/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+LaTeX Font Info:    Checking defaults for U/cmr/m/n on input line 25.
+LaTeX Font Info:    ... okay on input line 25.
+
+Overfull \hbox (153.92363pt too wide) in paragraph at lines 35--37
+[]\OT1/cmr/bx/n/12 Compilaci^^Son para depu-rar []
+ []
+
+
+Overfull \hbox (106.80556pt too wide) in paragraph at lines 43--45
+[]\OT1/cmr/bx/n/12 Archivo  /.gdbinit []
+ []
+
+
+Overfull \hbox (131.50694pt too wide) in paragraph at lines 55--56
+[]\OT1/cmr/bx/n/12 Flujo de tra-bajo t^^S^^Ppico []
+ []
+
+LaTeX Font Info:    External font `cmex10' loaded for size
+(Font)              <7> on input line 67.
+LaTeX Font Info:    External font `cmex10' loaded for size
+(Font)              <5> on input line 67.
+
+Overfull \hbox (123.30139pt too wide) in paragraph at lines 66--88
+[]\OT1/cmr/bx/n/12 Comandos es-en-ciales []
+ []
+
+
+Overfull \hbox (167.6753pt too wide) in paragraph at lines 89--90
+[]\OT1/cmr/bx/n/12 T^^Secnicas es-pec^^S^^Pficas para CP []
+ []
+
+! Font TS1/cmr/m/n/10=tcrm1000 at 10.0pt not loadable: Metric (TFM) file not fo
+und.
+<to be read again> 
+                   relax 
+l.91 \item \textbf
+                  {Crash / RE:} ejecuta bajo GDB; al parar usa \texttt{bt} y...
+
+? 
+! Emergency stop.
+<to be read again> 
+                   relax 
+l.91 \item \textbf
+                  {Crash / RE:} ejecuta bajo GDB; al parar usa \texttt{bt} y...
+End of file on the terminal!
+
+ 
+Here is how much of TeX's memory you used:
+ 474 strings out of 469652
+ 8802 string characters out of 5475535
+ 440951 words of memory out of 6000000
+ 29080 multiletter control sequences out of 15000+600000
+ 629707 words of font info for 47 fonts, out of 8000000 for 9000
+ 14 hyphenation exceptions out of 8191
+ 35i,7n,38p,396b,157s stack positions out of 10000i,1000n,20000p,200000b,200000s
+!  ==> Fatal error occurred, no output PDF file produced!
